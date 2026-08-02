@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>FOC 调试控制台</title>
+<!-- Chart.js 从 CDN 加载(画实时曲线)-->
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "Microsoft YaHei", -apple-system, sans-serif;
+    background: #1a1d23; color: #e0e0e0; padding: 12px;
+  }
+  h1 { font-size: 18px; margin-bottom: 8px; color: #4fc3f7; }
+  .layout {
+    display: grid;
+    grid-template-columns: 1fr 340px;
+    grid-template-rows: auto 1fr 200px;
+    grid-template-areas:
+      "status  status"
+      "chart   panel"
+      "log     log";
+    gap: 10px; height: calc(100vh - 30px);
+  }
+  #status { grid-area: status; }
+  #chart-wrap { grid-area: chart; background: #252830; border-radius: 6px; padding: 8px; position: relative; }
+  #panel { grid-area: panel; background: #252830; border-radius: 6px; padding: 12px; overflow-y: auto; }
+  #log-wrap { grid-area: log; background: #252830; border-radius: 6px; padding: 8px; display: flex; flex-direction: column; }
+  .card { background: #2d3038; border-radius: 4px; padding: 10px; margin-bottom: 10px; }
+  .card h3 { font-size: 13px; color: #aaa; margin-bottom: 8px; font-weight: normal; }
+  .stat-row { display: flex; justify-content: space-between; padding: 3px 0; font-size: 14px; }
+  .stat-row .label { color: #888; }
+  .stat-row .value { font-family: Consolas, monospace; font-weight: bold; }
+  .pill { padding: 2px 8px; border-radius: 10px; font-size: 12px; font-weight: bold; }
+  .pill.ok { background: #2e7d32; color: #fff; }
+  .pill.err { background: #c62828; color: #fff; }
+  .pill.mode-T { background: #1565c0; color: #fff; }
+  .pill.mode-V { background: #2e7d32; color: #fff; }
+  .pill.mode-A { background: #6a1b9a; color: #fff; }
+  .btn-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  button {
+    background: #3a3f4b; color: #e0e0e0; border: 1px solid #444;
+    padding: 8px 12px; border-radius: 4px; cursor: pointer; font-size: 13px;
+    transition: background 0.15s;
+  }
+  button:hover { background: #4a5160; }
+  button.active { background: #1565c0; border-color: #4fc3f7; }
+  button.danger { background: #c62828; }
+  button.danger:hover { background: #d32f2f; }
+  input[type=number], input[type=text] {
+    background: #1a1d23; color: #e0e0e0; border: 1px solid #444;
+    padding: 6px; border-radius: 4px; width: 100%; font-family: Consolas, monospace;
+  }
+  label { font-size: 12px; color: #888; display: block; margin-bottom: 3px; margin-top: 8px; }
+  .slider-val { display: inline-block; width: 50px; color: #4fc3f7; font-family: Consolas; }
+  #log {
+    flex: 1; background: #1a1d23; border-radius: 4px; padding: 6px;
+    overflow-y: auto; font-family: Consolas, monospace; font-size: 12px;
+    line-height: 1.4;
+  }
+  .log-line { color: #aaa; }
+  .log-line.tel { color: #4fc3f7; }
+  .log-line.echo { color: #ffd54f; }
+  .log-line.err { color: #ef5350; }
+  .pid-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+  .pid-grid label { margin-top: 0; }
+  .conn-link { color: #4fc3f7; text-decoration: none; }
+</style>
+</head>
+<body>
+<h1>⚡ FOC 调试控制台 <span id="conn-status" style="font-size:12px;color:#888;"></span></h1>
+<div class="layout">
+
+  <!-- 状态栏 -->
+  <div id="status" class="card">
+    <div class="stat-row">
+      <span><span class="label">串口:</span> <span id="s-port" class="value">-</span></span>
+      <span><span class="label">连接:</span> <span id="s-conn" class="pill err">离线</span></span>
+      <span><span class="label">模式:</span> <span id="s-mode" class="pill mode-T">T</span></span>
+      <span><span class="label">目标:</span> <span id="s-target" class="value">0.00</span></span>
+      <span><span class="label">角度:</span> <span id="s-angle" class="value">0.00 rad</span></span>
+      <span><span class="label">速度:</span> <span id="s-vel" class="value">0.00</span></span>
+      <span><span class="label">电压:</span> <span id="s-volt" class="value">0.00 V</span></span>
+    </div>
+  </div>
+
+  <!-- 曲线图 -->
+  <div id="chart-wrap">
+    <canvas id="chart"></canvas>
+  </div>
+
+  <!-- 控制面板 -->
+  <div id="panel">
+
+    <div class="card">
+      <h3>模式选择</h3>
+      <div class="btn-row">
+        <button data-mode="T">扭矩 T</button>
+        <button data-mode="V">速度 V</button>
+        <button data-mode="A">位置 A</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>目标值 <span style="float:right;font-size:11px;color:#666;">松手自动发</span></h3>
+      <div class="btn-row">
+        <button class="danger" id="btn-stop" style="flex:1;">⏹ 停机 [空格]</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+        <button id="target-dec" style="width:38px;font-size:18px;">−</button>
+        <input type="range" id="target-slider" min="-10" max="10" step="0.1" value="0" style="flex:1;">
+        <button id="target-inc" style="width:38px;font-size:18px;">+</button>
+      </div>
+      <div style="text-align:center;font-size:24px;color:#4fc3f7;font-family:Consolas;margin-top:6px;font-weight:bold;">
+        <span id="target-val">0.00</span> <span id="target-unit" style="font-size:13px;color:#888;">V</span>
+      </div>
+      <div class="btn-row" style="margin-top:6px;" id="quick-target-row">
+        <button class="quick-target" data-v="0" style="flex:1;">0</button>
+        <button class="quick-target" data-v="20" style="flex:1;">20</button>
+        <button class="quick-target" data-v="50" style="flex:1;">50</button>
+        <button class="quick-target" data-v="80" style="flex:1;">80</button>
+      </div>
+      <div id="angle-presets" style="display:none;margin-top:8px;border-top:1px solid #444;padding-top:8px;">
+        <div style="font-size:11px;color:#888;margin-bottom:4px;">快捷角度</div>
+        <div class="btn-row">
+          <button class="quick-angle" data-v="-3.14" style="flex:1;">−180°</button>
+          <button class="quick-angle" data-v="-1.57" style="flex:1;">−90°</button>
+          <button class="quick-angle" data-v="0" style="flex:1;">0°</button>
+          <button class="quick-angle" data-v="1.57" style="flex:1;">90°</button>
+          <button class="quick-angle" data-v="3.14" style="flex:1;">180°</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>速度环 PID <span style="float:right;font-size:11px;color:#666;">改完失焦自动发</span></h3>
+      <div class="pid-grid">
+        <div><label>P</label><input type="number" id="pid-p" step="0.01" value="0.15"></div>
+        <div><label>I</label><input type="number" id="pid-i" step="0.01" value="0.20"></div>
+        <div><label>D</label><input type="number" id="pid-d" step="0.01" value="0.00"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>操作</h3>
+      <div class="btn-row">
+        <button class="quick-cmd" data-cmd="?" style="flex:1;">📋 状态</button>
+        <button class="quick-cmd" data-cmd="z" style="flex:1;">🎯 归零</button>
+        <button class="quick-cmd" data-cmd="r" style="flex:1;">🔄 重校准</button>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- 串口监视器 -->
+  <div id="log-wrap">
+    <h3 style="font-size:13px;color:#aaa;margin-bottom:6px;">📜 串口监视器 <span style="font-size:11px;color:#666;">(蓝=遥测,黄=命令回显)</span></h3>
+    <div id="log"></div>
+  </div>
+
+</div>
+
+<script>
+// ============ WebSocket 连接 ============
+let ws = null;
+function connect() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  ws = new WebSocket(`${proto}://${location.host}/ws`);
+  ws.onopen = () => {
+    document.getElementById("conn-status").textContent = "[已连接]";
+    document.getElementById("conn-status").style.color = "#4fc3f7";
+  };
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    handleMessage(msg);
+  };
+  ws.onclose = () => {
+    document.getElementById("conn-status").textContent = "[已断开,3秒后重连]";
+    document.getElementById("conn-status").style.color = "#ef5350";
+    setTimeout(connect, 3000);
+  };
+}
+
+function sendCmd(cmd) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({cmd: cmd}));
+    addLog("> " + cmd, "echo");
+  }
+}
+
+// ============ 消息处理 ============
+function handleMessage(msg) {
+  if (msg.type === "telemetry") {
+    updateTelemetry(msg.data);
+  } else if (msg.type === "raw") {
+    addLog(msg.text, "tel");
+  } else if (msg.type === "history") {
+    msg.lines.forEach(l => addLog(l, "tel"));
+  } else if (msg.type === "cmd_echo") {
+    if (!msg.ok) addLog("✗ 命令发送失败(串口未连接)", "err");
+  }
+}
+
+function updateTelemetry(t) {
+  document.getElementById("s-target").textContent = t.target.toFixed(2);
+  document.getElementById("s-angle").textContent = t.angle.toFixed(2) + " rad (" + (t.angle*57.296).toFixed(0) + "°)";
+  document.getElementById("s-vel").textContent = t.velocity.toFixed(2) + " rad/s";
+  document.getElementById("s-volt").textContent = t.voltage.toFixed(2) + " V";
+  const modeEl = document.getElementById("s-mode");
+  modeEl.textContent = t.mode_char + " (" + t.mode + ")";
+  modeEl.className = "pill mode-" + t.mode_char;
+
+  // 高亮当前模式按钮,并切换目标区的单位/范围
+  let modeChanged = false;
+  document.querySelectorAll("[data-mode]").forEach(b => {
+    const isActive = b.dataset.mode === t.mode_char;
+    if (isActive && !b.classList.contains("active")) modeChanged = true;
+    b.classList.toggle("active", isActive);
+  });
+  applyModeUI(t.mode_char, modeChanged);
+
+  // 大数字:位置模式显示"当前角度(度)"更直观;其他模式显示目标值
+  const bigNum = document.getElementById("target-val");
+  if (t.mode_char === "A") {
+    bigNum.textContent = (t.angle * 57.296).toFixed(1);
+    document.getElementById("target-unit").textContent = "° (当前角度)";
+  } else {
+    bigNum.textContent = t.target.toFixed(2);
+    document.getElementById("target-unit").textContent = t.mode_char === "T" ? "V" : "rad/s";
+  }
+  pushChart(t);
+}
+
+// 根据模式切换滑块范围/单位/角度快捷按钮
+function applyModeUI(modeChar, force) {
+  const slider = document.getElementById("target-slider");
+  const anglePresets = document.getElementById("angle-presets");
+  // 只在模式真的变化时改 DOM,避免每帧重置滑块
+  if (modeChar === "A") {
+    if (slider.dataset.mode === "A") return;
+    slider.dataset.mode = "A";
+    slider.min = -6.28; slider.max = 6.28; slider.step = 0.05;
+    anglePresets.style.display = "block";
+    document.querySelectorAll(".quick-target").forEach(b => b.style.display = "none");
+  } else if (modeChar === "V") {
+    if (slider.dataset.mode === "V") return;
+    slider.dataset.mode = "V";
+    slider.min = -100; slider.max = 100; slider.step = 1;  // 速度放开到 ±100 rad/s
+    anglePresets.style.display = "none";
+    document.querySelectorAll(".quick-target").forEach(b => b.style.display = "block");
+  } else {  // T
+    if (slider.dataset.mode === "T") return;
+    slider.dataset.mode = "T";
+    slider.min = -6; slider.max = 6; slider.step = 0.1;  // 扭矩按电压限制 ±6V
+    anglePresets.style.display = "none";
+    document.querySelectorAll(".quick-target").forEach(b => b.style.display = "block");
+  }
+}
+
+// ============ 日志 ============
+function addLog(text, cls) {
+  const log = document.getElementById("log");
+  const div = document.createElement("div");
+  div.className = "log-line " + (cls || "");
+  div.textContent = text;
+  log.appendChild(div);
+  // 只留最近 200 行
+  while (log.children.length > 200) log.removeChild(log.firstChild);
+  log.scrollTop = log.scrollHeight;
+}
+
+// ============ Chart.js 实时曲线 ============
+const MAX_POINTS = 300;
+const chartCtx = document.getElementById("chart").getContext("2d");
+const chart = new Chart(chartCtx, {
+  type: "line",
+  data: {
+    labels: [],
+    datasets: [
+      { label: "角度(rad)", data: [], borderColor: "#4fc3f7",
+        backgroundColor: "rgba(79,195,247,0.05)", tension: 0.3, yAxisID: "y" },
+      { label: "速度(rad/s)", data: [], borderColor: "#81c784",
+        backgroundColor: "rgba(129,199,132,0.05)", tension: 0.3, yAxisID: "y" },
+      { label: "目标", data: [], borderColor: "#ff7043",
+        borderDash: [5, 5], tension: 0.3, yAxisID: "y" },
+      { label: "电压(V)", data: [], borderColor: "#ba68c8",
+        backgroundColor: "rgba(186,104,200,0.05)", tension: 0.3, yAxisID: "y1" },
+    ]
+  },
+  options: {
+    responsive: true, maintainAspectRatio: false, animation: false,
+    interaction: { mode: "nearest", intersect: false },
+    plugins: { legend: { labels: { color: "#aaa", font: { size: 11 } } } },
+    scales: {
+      x: { ticks: { color: "#666", maxTicksLimit: 8 }, grid: { color: "#333" } },
+      y: { position: "left", ticks: { color: "#888" }, grid: { color: "#2a2d33" } },
+      y1: { position: "right", ticks: { color: "#ba68c8" }, grid: { drawOnChartArea: false } },
+    }
+  }
+});
+
+function pushChart(t) {
+  const now = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+  chart.data.labels.push(now);
+  chart.data.datasets[0].data.push(t.angle);
+  chart.data.datasets[1].data.push(t.velocity);
+  chart.data.datasets[2].data.push(t.target);
+  chart.data.datasets[3].data.push(t.voltage);
+  if (chart.data.labels.length > MAX_POINTS) {
+    chart.data.labels.shift();
+    chart.data.datasets.forEach(d => d.data.shift());
+  }
+  chart.update("none");
+}
+
+// ============ UI 事件绑定 ============
+// 模式按钮
+document.querySelectorAll("[data-mode]").forEach(btn => {
+  btn.addEventListener("click", () => sendCmd("m " + btn.dataset.mode));
+});
+
+// 停机
+document.getElementById("btn-stop").addEventListener("click", () => sendCmd("s"));
+
+// ============ 目标值控制(松手即发,无发送按钮)============
+const slider = document.getElementById("target-slider");
+const targetVal = document.getElementById("target-val");
+
+// 拖动时实时显示数值
+slider.addEventListener("input", () => {
+  targetVal.textContent = parseFloat(slider.value).toFixed(2);
+});
+
+// 松手(change)才发送 —— 避免拖动过程中狂发命令
+slider.addEventListener("change", () => {
+  sendTarget();
+});
+
+// +/- 微调按钮(步进按模式自动调:扭矩 0.1V,速度 5rad/s,位置 5°)
+function adjustTarget(direction) {
+  const mode = slider.dataset.mode || "T";
+  let step, min, max, unit;
+  if (mode === "V")      { step = 5;    min = -100; max = 100; }
+  else if (mode === "A") { step = 0.1;  min = -6.28; max = 6.28; }
+  else                   { step = 0.1;  min = -6;   max = 6; }
+  let v = parseFloat(slider.value) + direction * step;
+  v = Math.max(min, Math.min(max, v));
+  slider.value = v;
+  targetVal.textContent = v.toFixed(2);
+  sendTarget();
+}
+document.getElementById("target-inc").addEventListener("click", () => adjustTarget(+1));
+document.getElementById("target-dec").addEventListener("click", () => adjustTarget(-1));
+
+// 快捷目标按钮(0/2/5/10)
+document.querySelectorAll(".quick-target").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const v = parseFloat(btn.dataset.v);
+    slider.value = v;
+    targetVal.textContent = v.toFixed(2);
+    sendTarget();
+  });
+});
+
+// 快捷角度按钮(±180°/±90°/0°)
+document.querySelectorAll(".quick-angle").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const v = parseFloat(btn.dataset.v);
+    slider.value = v;
+    targetVal.textContent = v.toFixed(2);
+    sendTarget();
+  });
+});
+
+// 实际发送当前滑块值(用当前激活的模式)
+function sendTarget() {
+  const activeModeBtn = document.querySelector("[data-mode].active");
+  const activeMode = activeModeBtn ? activeModeBtn.dataset.mode : "T";
+  const v = parseFloat(slider.value).toFixed(2);
+  sendCmd(activeMode + v);
+}
+
+// ============ PID(失焦自动发)============
+["pid-p", "pid-i", "pid-d"].forEach(id => {
+  document.getElementById(id).addEventListener("change", () => {
+    const p = document.getElementById("pid-p").value;
+    const i = document.getElementById("pid-i").value;
+    const d = document.getElementById("pid-d").value;
+    sendCmd(`p${p}`); sendCmd(`i${i}`); sendCmd(`d${d}`);
+  });
+});
+
+// ============ 快速命令 ============
+document.querySelectorAll(".quick-cmd").forEach(btn => {
+  btn.addEventListener("click", () => sendCmd(btn.dataset.cmd));
+});
+
+// 键盘快捷键
+document.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT") return;  // 输入框里不触发
+  if (e.code === "Space") { e.preventDefault(); sendCmd("s"); }
+});
+
+// 启动
+fetch("/api/status").then(r => r.json()).then(s => {
+  document.getElementById("s-port").textContent = s.port + " @ " + s.baud;
+  const connEl = document.getElementById("s-conn");
+  if (s.connected) { connEl.textContent = "在线"; connEl.className = "pill ok"; }
+  else { connEl.textContent = "离线"; connEl.className = "pill err"; }
+});
+connect();
+</script>
+</body>
+</html>
