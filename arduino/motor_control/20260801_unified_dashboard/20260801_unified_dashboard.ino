@@ -34,6 +34,14 @@
 #include <SimpleFOC.h>
 #include "config.h"
 #include "storage.h"
+#include "serial2_reg.h"
+#include "stm32f1xx.h"
+
+// 用寄存器版 USART2 替换 stm32duino HardwareSerial 的 Serial2
+#define Serial2 Serial2Reg
+Usart2RegClass Serial2Reg;
+// 注:USART2 中断向量通过 NVIC_SetVector 动态注册(serial2_reg.h),
+// 需要先把向量表复制到 RAM(SCB->VTOR 重定位),否则 SetVector 无效
 
 // ============ 全局对象 ============
 MagneticSensorI2C sensor = MagneticSensorI2C(AS5600_I2C);
@@ -48,8 +56,8 @@ unsigned long last_monitor_ms = 0;
 
 // ============ setup ============
 void setup() {
-  // Serial = PA9/PA10 被 PWM 占用,必须关掉,只能用 Serial2
-  Serial.end();
+  // 寄存器版 USART2 初始化(不依赖 HardwareSerial,避免 2.9.0 的 Serial2 不工作问题)
+  // 注意:不再调 Serial.end(),因为我们完全不用 HardwareSerial,USART1 默认就是关闭状态
   delay(200);
   Serial2.begin(SERIAL_BAUD);
   Serial2.println();
@@ -113,6 +121,10 @@ void setup() {
       motor.PID_velocity.limit = cfg.voltage_limit;
     }
     if (cfg.velocity_limit > 0.1f) motor.velocity_limit = cfg.velocity_limit;
+    if (cfg.lpf_tf > 0.001f) {
+      motor.LPF_velocity.Tf = cfg.lpf_tf;
+      Serial2.print(F("  速度滤波 Tf: ")); Serial2.println(cfg.lpf_tf, 4);
+    }
     if (cfg.have_offset) {
       Serial2.print(F("  机械零点 offset: ")); Serial2.println(cfg.sensor_offset, 3);
     }
@@ -147,11 +159,15 @@ void setup() {
 
 // ============ loop ============
 void loop() {
+  // ⚠️ 寄存器版 USART2 没有中断,必须在 loop 里频繁轮询 RXNE
+  // 否则多字节命令(如 "m V\n")会因为 loopFOC 耗时 > 87μs 丢字节
+  // 把 handleSerial 放最前面,每次 loop 优先消费串口数据
+  handleSerial();
+
   // SimpleFOC 要求这两个尽量快地循环(loopFOC 必须 > 1kHz)
   motor.loopFOC();
   motor.move(target_value);
 
-  handleSerial();
   periodicMonitor();
 }
 

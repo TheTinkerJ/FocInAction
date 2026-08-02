@@ -205,3 +205,12 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# === 2026-08-02 排查 STM32duino 串口问题的实验代码,不入 git ===
+# unified_dashboard 的 baseline 是 20260801_unified_dashboard,其他都是临时实验
+arduino/motor_control/adc_probe/
+arduino/motor_control/serial_test/
+arduino/motor_control/20260802_baseline_plus_adc/
+# baseline (20250831_auto_tuning) 的 build_opt.h 是 2026-08-02 临时加的,
+# 原版编译不需要它(原版 bin 是没有 build_opt.h 编的)
+arduino/motor_control/20250831_auto_tuning/build_opt.h

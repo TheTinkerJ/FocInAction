@@ -65,13 +65,6 @@ void periodicMonitor() {
     Serial2.print(',');
     Serial2.println(volt, 3);
   } else {
-    // 人读格式(给 foc_dash.py 或 Serial Monitor 看)
-    Serial2.print(F("模式:"));
-    Serial2.print(mc);
-    Serial2.print(F(" 目标:"));
-    Serial2.print(tgt, 2);
-    Serial2.print(F(" 角度:"));
-    Serial2.print(ang, 3);
     Serial2.print(F(" 速度:"));
     Serial2.print(vel, 3);
     Serial2.print(F(" 电压:"));
@@ -158,6 +151,18 @@ void handleSerial() {
         saveAngP(val);
         break;
 
+      // ---- 速度低通滤波时间常数(调位置环抖动的关键)----
+      case 'F':
+        if (val >= 0.001f && val <= 1.0f) {
+          motor.LPF_velocity.Tf = val;
+          Serial2.print(F("[滤波] 速度 Tf=")); Serial2.print(val, 4);
+          Serial2.println(F("s (加大可减少抖动,但响应变慢)"));
+          saveLPFTf(val);
+        } else {
+          Serial2.println(F("[?] Tf 范围 0.001-1.0"));
+        }
+        break;
+
       // ---- 功能键 ----
       case 'z':  // 角度归零(把当前位置记为新零点,并保存到 EEPROM)
         sensor.update();
@@ -213,60 +218,24 @@ void handleSerial() {
 
 // ============ 输出辅助 ============
 void printBanner() {
-  Serial2.println(F("===================================="));
-  Serial2.println(F("  FOC 整合调试控制台 v1.0"));
-  Serial2.println(F("  STM32F103 + DRV8313 + AS5600"));
-  Serial2.println(F("===================================="));
-  Serial2.print  (F("  极对数: "));
-  Serial2.println(MOTOR_POLE_PAIRS);
-  Serial2.print  (F("  电压限制: "));
-  Serial2.print  (VOLTAGE_LIMIT);
-  Serial2.println(F(" V"));
-  Serial2.print  (F("  默认 PID(速度): P="));
-  Serial2.print  (DEFAULT_VEL_P);
-  Serial2.print  (F(" I="));
-  Serial2.print  (DEFAULT_VEL_I);
-  Serial2.print  (F(" D="));
-  Serial2.println(DEFAULT_VEL_D);
-  Serial2.println(F("------------------------------------"));
+  Serial2.println(F("FOC v2.0 STM32F103+DRV8313+AS5600+INA199"));
 }
 
 void printHelp() {
-  Serial2.println(F("--- 命令帮助 ---"));
-  Serial2.println(F("目标值:"));
-  Serial2.println(F("  T<v>   扭矩电压(V)    例:T0.5"));
-  Serial2.println(F("  V<v>   速度(rad/s)    例:V5"));
-  Serial2.println(F("  A<v>   角度(rad)      例:A3.14"));
-  Serial2.println(F("模式切换:"));
-  Serial2.println(F("  m T|V|A   例:m V"));
-  Serial2.println(F("速度环 PID(改完自动存 EEPROM):"));
-  Serial2.println(F("  p<v> i<v> d<v>   例:p0.2"));
-  Serial2.println(F("位置环 PID:"));
-  Serial2.println(F("  P<v>   位置 P   例:P15"));
-  Serial2.println(F("功能键:"));
-  Serial2.println(F("  z   角度归零(存 EEPROM)"));
-  Serial2.println(F("  s   紧急停机"));
-  Serial2.println(F("  r/C 重新 FOC 校准(覆盖 EEPROM)"));
-  Serial2.println(F("  S   强制保存所有参数到 EEPROM"));
-  Serial2.println(F("  X   清空 EEPROM(恢复出厂)"));
-  Serial2.println(F("  ?   打印状态"));
-  Serial2.println(F("  h   本帮助"));
-  Serial2.println(F("----------------"));
+  Serial2.println(F("T/V/A v | m T/V/A | p i d v | P v | F v | z s r S X ? h"));
 }
 
 void printStatus() {
-  Serial2.println(F("=== 当前状态 ==="));
-  Serial2.print  (F("模式    : ")); Serial2.println(modeChar(cur_mode));
-  Serial2.print  (F("目标    : ")); Serial2.println(target_value, 3);
-  Serial2.print  (F("角度(rad): ")); Serial2.println(motor.shaft_angle, 3);
-  Serial2.print  (F("角度(°) : ")); Serial2.println(motor.shaft_angle * 57.29578f, 1);
-  Serial2.print  (F("速度    : ")); Serial2.println(motor.shaft_velocity, 3);
-  Serial2.print  (F("q 电压  : ")); Serial2.println(motor.voltage.q, 3);
-  Serial2.print  (F("速度PID : P=")); Serial2.print(motor.PID_velocity.P);
-  Serial2.print  (F(" I="));        Serial2.print(motor.PID_velocity.I);
-  Serial2.print  (F(" D="));        Serial2.println(motor.PID_velocity.D);
-  Serial2.print  (F("位置P   : ")); Serial2.println(motor.P_angle.P);
-  Serial2.print  (F("传感器方向: "));
-  Serial2.println(motor.sensor_direction == Direction::CW ? F("CW") : F("CCW"));
-  Serial2.println(F("================"));
+  // 精简状态输出(省 Flash),逗号分隔
+  Serial2.print(F("ST: "));
+  Serial2.print(modeChar(cur_mode)); Serial2.print(',');
+  Serial2.print(target_value, 2); Serial2.print(',');
+  Serial2.print(motor.shaft_angle, 2); Serial2.print(',');
+  Serial2.print(motor.shaft_velocity, 2); Serial2.print(',');
+  Serial2.print(motor.voltage.q, 2); Serial2.print(',');
+  Serial2.print(motor.PID_velocity.P); Serial2.print(',');
+  Serial2.print(motor.PID_velocity.I); Serial2.print(',');
+  Serial2.print(motor.PID_velocity.D); Serial2.print(',');
+  Serial2.print(motor.P_angle.P); Serial2.print(',');
+  Serial2.println(motor.sensor_direction == Direction::CW ? 'C' : 'c');
 }

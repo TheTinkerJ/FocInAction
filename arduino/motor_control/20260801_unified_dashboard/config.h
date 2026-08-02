@@ -18,6 +18,34 @@ constexpr uint8_t PIN_ENABLE = PA12; // → DRV8313 EN1/EN2/EN3(板子三个 EN 
 // AS5600 磁编码器:I2C1 (PB6=SCL, PB7=SDA),板子硬件走线固定,SimpleFOC 自动用 Wire
 // 不需要显式声明引脚,MagneticSensorI2C 内部用 Wire
 
+// ============ 电流采样引脚(板子是双保险设计,两套独立通路)============
+//
+// 网表来源:Netlist_FOC_VB_SCH_1,见 hardware/FOC-VB-board/nets.md
+//
+// ① 低边采样(INA199A1DCKR × 3):DRV8313 PGND → 10mΩ → INA199 → STM32 ADC
+//    特点:三相完整(U/V/W),适合相电流重构,但低边采样要求下桥臂导通时同步
+constexpr uint8_t PIN_LS_CURRENT_U = PA6;   // LS_ADC_U (U 相低边,INA199 U7)
+constexpr uint8_t PIN_LS_CURRENT_V = PA7;   // LS_ADC_V (V 相低边,INA199 U9)
+constexpr uint8_t PIN_LS_CURRENT_W = PB0;   // LS_ADC_W (W 相低边,INA199 U10)
+//
+// ② 高边采样(INA240A2PWR × 2):电机相线 → 10mΩ → INA240 → STM32 ADC
+//    特点:只有 U/W 两路(V = -(U+W) 可算),共模范围 -4V~+80V,带宽 400kHz
+//    INA240 是 zero-drift 精密级,适合母线/堵转电流监测
+constexpr uint8_t PIN_HS_CURRENT_U = PA0;   // ADC_U (U 相高边,INA240 U5)
+constexpr uint8_t PIN_HS_CURRENT_W = PA1;   // ADC_W (W 相高边,INA240 U3)
+
+// 兼容旧名(主代码迁移期保留,指向低边那套)
+constexpr uint8_t PIN_CURRENT_U = PIN_LS_CURRENT_U;
+constexpr uint8_t PIN_CURRENT_V = PIN_LS_CURRENT_V;
+constexpr uint8_t PIN_CURRENT_W = PIN_LS_CURRENT_W;
+
+// 运放参数(两套增益恰好都是 50 V/V,shunt 都是 10mΩ)
+// INA199A1: gain 50 V/V,带宽 80kHz,REF = VCC/2(由分压网络给)
+// INA240A2: gain 50 V/V,带宽 400kHz,REF 由 REF1/REF2 引脚配置
+constexpr float SHUNT_RESISTANCE   = 0.01f;   // 采样电阻 10mΩ(两套都用同一规格)
+constexpr float INA199_GAIN        = 50.0f;   // INA199A1 增益
+constexpr float INA240_GAIN        = 50.0f;   // INA240A2 增益
+
 // ============ 电机参数(来自 motor_parameters.md)============
 constexpr int    MOTOR_POLE_PAIRS = 7;        // 极对数:14 极 / 2 = 7
 constexpr float  MOTOR_PHASE_RESISTANCE = 2.3f;   // 相电阻 Rs (Ω)
@@ -40,7 +68,7 @@ constexpr float  DEFAULT_VEL_P = 0.155f;
 constexpr float  DEFAULT_VEL_I = 0.20f;
 constexpr float  DEFAULT_VEL_D = 0.0f;
 constexpr float  DEFAULT_VEL_RAMP = 1000.0f;  // 输出变化率限幅 (V/s),防突跳
-constexpr float  DEFAULT_VEL_LPF_TF = 0.01f;  // 速度低通滤波时间常数 (s)
+constexpr float  DEFAULT_VEL_LPF_TF = 0.03f;  // 速度低通滤波时间常数 (s)
 
 // 位置环 PID(外环,默认保守值,需在线调)
 constexpr float  DEFAULT_ANG_P = 15.0f;

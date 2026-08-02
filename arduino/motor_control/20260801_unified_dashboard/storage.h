@@ -39,7 +39,8 @@
 #define EE_ADDR_ANG_P   32
 #define EE_ADDR_VOLT_L  36
 #define EE_ADDR_VEL_L   40
-#define EE_ADDR_FLAGS   44
+#define EE_ADDR_LPF_TF  44   // 速度低通滤波时间常数(float, 4字节)
+#define EE_ADDR_FLAGS   48
 
 // flags 位定义
 #define FLAG_HAVE_CALIB   0x01   // bit0: 有 FOC 校准
@@ -56,6 +57,7 @@ struct FocConfig {
   float ang_p;
   float voltage_limit;
   float velocity_limit;
+  float lpf_tf;   // 速度低通滤波时间常数
 };
 
 // ---- 节流时间戳(每个参数独立,避免滑块拖动狂写)----
@@ -102,6 +104,7 @@ inline FocConfig loadConfig() {
   cfg.ang_p = readFloat(EE_ADDR_ANG_P);
   cfg.voltage_limit = readFloat(EE_ADDR_VOLT_L);
   cfg.velocity_limit = readFloat(EE_ADDR_VEL_L);
+  cfg.lpf_tf = readFloat(EE_ADDR_LPF_TF);
 
   // 严格合理性检查:用 isfinite 拦截 NaN/inf + 范围过滤
   // 注意:首次开机 EEPROM 全 0xFF,读出的浮点往往是 NaN,必须兜底
@@ -116,6 +119,7 @@ inline FocConfig loadConfig() {
   if (!valid(cfg.ang_p, 0, 1000)) cfg.ang_p = DEFAULT_ANG_P;
   if (!valid(cfg.voltage_limit, 0.5f, SUPPLY_VOLTAGE)) cfg.voltage_limit = VOLTAGE_LIMIT;
   if (!valid(cfg.velocity_limit, 0.1f, 1000)) cfg.velocity_limit = DEFAULT_VELOCITY_LIMIT;
+  if (!valid(cfg.lpf_tf, 0.001f, 1.0f)) cfg.lpf_tf = DEFAULT_VEL_LPF_TF;
   return cfg;
 }
 
@@ -189,6 +193,15 @@ inline void saveLimits(float vlimit, float vel_limit) {
   last_write_limits = now;
   writeFloat(EE_ADDR_VOLT_L, vlimit);
   writeFloat(EE_ADDR_VEL_L, vel_limit);
+  writeMagicAndVersion();
+}
+
+// 保存速度低通滤波时间常数(节流 1s)
+inline void saveLPFTf(float tf) {
+  uint32_t now = millis();
+  if (now - last_write_limits < THROTTLE_MS) return;
+  last_write_limits = now;
+  writeFloat(EE_ADDR_LPF_TF, tf);
   writeMagicAndVersion();
 }
 
