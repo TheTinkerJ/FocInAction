@@ -54,6 +54,47 @@ float target_value = 0.0f;       // 当前目标(扭矩/速度/角度,取决于�
 String rx_buffer;                // 串口接收缓冲
 unsigned long last_monitor_ms = 0;
 
+// ============ INA240 高边电流采样(纯 ADC,绕开 SimpleFOC)============
+// 实际焊接的是 U3 (W相,PA1) + U5 (U相,PA0)。低边 INA199 × 3 未焊,别读。
+//
+// 信号链:Vout = VREF + I × R_shunt × Gain = VREF + I × 0.5 (V/A)
+//   反推:I = (Vout - VREF) / 0.5
+//   VREF 由 REF1/REF2 引脚网络决定,开机静止时测出来当参考(避开 VCC 偏离 3.3V 的误差)
+//
+// 不参与电机控制,纯监测:零电流校验、堵转/过流告警、电流曲线可视化
+// 用 analogRead,不碰 TIM1/PWM,绝对安全
+constexpr float CUR_ADC_VREF     = 3.3f;
+constexpr float CUR_ADC_MAX      = 4095.0f;
+constexpr float CUR_V_PER_AMP    = 0.5f;       // V/A = R_shunt × Gain = 0.01 × 50
+constexpr int   CUR_AVG_SAMPLES  = 4;          // 每相采样次数(平均去噪)
+
+float ina240_ref_u = 1.65f;   // U 相 INA240 零电流参考电压(开机实测覆盖)
+float ina240_ref_w = 1.65f;   // W 相
+float cur_u_amp = 0.0f;       // 最近一次 U 相电流读数(A)
+float cur_w_amp = 0.0f;       // 最近一次 W 相电流读数(A)
+
+// 读单相 INA240 电流(A),内部平均 CUR_AVG_SAMPLES 次
+float readIna240Current(uint8_t pin, float ref_v) {
+  uint32_t acc = 0;
+  for (int i = 0; i < CUR_AVG_SAMPLES; i++) acc += analogRead(pin);
+  float v = (acc / CUR_AVG_SAMPLES) * CUR_ADC_VREF / CUR_ADC_MAX;
+  return (v - ref_v) / CUR_V_PER_AMP;
+}
+
+// 开机校准 INA240 零电流参考:此时电机静止(target=0),采 N 次求平均当成 VREF
+// 必须在 motor.initFOC() 之后调(确保 DRV8313 已 enable,但 target=0 电机不动)
+void calibrateIna240Ref() {
+  constexpr int N = 500;
+  uint32_t acc_u = 0, acc_w = 0;
+  for (int i = 0; i < N; i++) {
+    acc_u += analogRead(PIN_HS_CURRENT_U);
+    acc_w += analogRead(PIN_HS_CURRENT_W);
+    delayMicroseconds(200);
+  }
+  ina240_ref_u = (float)acc_u / N * CUR_ADC_VREF / CUR_ADC_MAX;
+  ina240_ref_w = (float)acc_w / N * CUR_ADC_VREF / CUR_ADC_MAX;
+}
+
 // ============ setup ============
 void setup() {
   // 寄存器版 USART2 初始化(不依赖 HardwareSerial,避免 2.9.0 的 Serial2 不工作问题)
@@ -152,6 +193,17 @@ void setup() {
     saveCalibration(motor.zero_electric_angle, dir_val);
     Serial2.println(F("[setup] 校准结果已存 EEPROM"));
   }
+
+  // ---- 校准 INA240 零电流参考(此时电机静止,刚好是零电流状态)----
+  Serial2.println(F("[setup] 校准 INA240 零电流(PA0=U, PA1=W)..."));
+  calibrateIna240Ref();
+  Serial2.print(F("  REF_U=")); Serial2.print(ina240_ref_u, 3);
+  Serial2.print(F("V  REF_W=")); Serial2.print(ina240_ref_w, 3); Serial2.println(F("V"));
+  // 立即读一次验证(校准后应接近 0)
+  cur_u_amp = readIna240Current(PIN_HS_CURRENT_U, ina240_ref_u);
+  cur_w_amp = readIna240Current(PIN_HS_CURRENT_W, ina240_ref_w);
+  Serial2.print(F("  零电流校验: U=")); Serial2.print(cur_u_amp, 3);
+  Serial2.print(F("A W=")); Serial2.print(cur_w_amp, 3); Serial2.println(F("A"));
 
   Serial2.println(F("[setup] 完成!发 'h' 看帮助。"));
   Serial2.println(F("------------------------------------"));

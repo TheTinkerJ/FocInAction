@@ -81,6 +81,8 @@
       <span><span class="label">角度:</span> <span id="s-angle" class="value">0.00 rad</span></span>
       <span><span class="label">速度:</span> <span id="s-vel" class="value">0.00</span></span>
       <span><span class="label">电压:</span> <span id="s-volt" class="value">0.00 V</span></span>
+      <span><span class="label">电流 U:</span> <span id="s-curu" class="value">0.000 A</span></span>
+      <span><span class="label">电流 W:</span> <span id="s-curw" class="value">0.000 A</span></span>
     </div>
   </div>
 
@@ -192,6 +194,8 @@ function sendCmd(cmd) {
 function handleMessage(msg) {
   if (msg.type === "telemetry") {
     updateTelemetry(msg.data);
+  } else if (msg.type === "current") {
+    updateCurrent(msg.data);
   } else if (msg.type === "raw") {
     addLog(msg.text, "tel");
   } else if (msg.type === "history") {
@@ -199,6 +203,18 @@ function handleMessage(msg) {
   } else if (msg.type === "cmd_echo") {
     if (!msg.ok) addLog("✗ 命令发送失败(串口未连接)", "err");
   }
+}
+
+// 更新电流显示(INA240 高边采样,纯监测用)
+// 注意:电机转动时读数不准(不同步 PWM),静止/堵转时才准
+// 数据存全局,等下一次 telemetry push 时一起进 chart(频率同步)
+let lastCurrent = { u: 0, w: 0 };
+let hasNewCurrent = false;
+function updateCurrent(c) {
+  lastCurrent = c;
+  hasNewCurrent = true;
+  document.getElementById("s-curu").textContent = c.u.toFixed(3) + " A";
+  document.getElementById("s-curw").textContent = c.w.toFixed(3) + " A";
 }
 
 function updateTelemetry(t) {
@@ -285,6 +301,10 @@ const chart = new Chart(chartCtx, {
         borderDash: [5, 5], tension: 0.3, yAxisID: "y" },
       { label: "电压(V)", data: [], borderColor: "#ba68c8",
         backgroundColor: "rgba(186,104,200,0.05)", tension: 0.3, yAxisID: "y1" },
+      { label: "电流U(A)", data: [], borderColor: "#ffb74d",
+        backgroundColor: "rgba(255,183,77,0.05)", tension: 0.3, yAxisID: "y2" },
+      { label: "电流W(A)", data: [], borderColor: "#4db6ac",
+        backgroundColor: "rgba(77,182,172,0.05)", tension: 0.3, yAxisID: "y2" },
     ]
   },
   options: {
@@ -295,6 +315,11 @@ const chart = new Chart(chartCtx, {
       x: { ticks: { color: "#666", maxTicksLimit: 8 }, grid: { color: "#333" } },
       y: { position: "left", ticks: { color: "#888" }, grid: { color: "#2a2d33" } },
       y1: { position: "right", ticks: { color: "#ba68c8" }, grid: { drawOnChartArea: false } },
+      y2: { position: "right", ticks: { color: "#ffb74d" },
+            grid: { drawOnChartArea: false },
+            // 电流默认显示范围 ±1A(避免静止时 0 把曲线压平看不到细节)
+            suggestedMin: -1, suggestedMax: 1,
+            offset: true },  // offset 让 y2 跟 y1 错开,不重叠
     }
   }
 });
@@ -306,6 +331,9 @@ function pushChart(t) {
   chart.data.datasets[1].data.push(t.velocity);
   chart.data.datasets[2].data.push(t.target);
   chart.data.datasets[3].data.push(t.voltage);
+  // 电流:用最近一次读数(每 5 帧才更新一次,中间阶梯保持)
+  chart.data.datasets[4].data.push(lastCurrent.u);
+  chart.data.datasets[5].data.push(lastCurrent.w);
   if (chart.data.labels.length > MAX_POINTS) {
     chart.data.labels.shift();
     chart.data.datasets.forEach(d => d.data.shift());

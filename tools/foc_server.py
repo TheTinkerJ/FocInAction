@@ -50,6 +50,8 @@ class SerialBridge:
         self.clients_lock = threading.Lock()
         # 最近一次解析出的遥测(给新连上的客户端立即同步)
         self.last_telemetry = None
+        # 最近一次电流采样(INA240 #CUR 行)
+        self.last_current = None
         # 最近 N 条原始串口消息(给新客户端看历史)
         self.recent_raw = []
         self.loop = None  # 主事件循环(用于跨线程广播)
@@ -99,17 +101,24 @@ class SerialBridge:
                 break
 
     def _handle_line(self, line: str):
-        """处理一行串口数据:解析遥测或当原始消息"""
-        tel = parse_telemetry(line)
-        msg = {"type": "raw", "text": line, "ts": time.time()}
-        if tel:
-            tel["ts"] = time.time()
-            self.last_telemetry = tel
-            msg = {"type": "telemetry", "data": tel, "ts": time.time()}
-        # 留最近 50 条原始消息
-        self.recent_raw.append(line)
-        if len(self.recent_raw) > 50:
-            self.recent_raw.pop(0)
+        """处理一行串口数据:解析遥测/电流/原始消息"""
+        # 优先识别 #CUR 行(电流采样,跟 PLOTTER 不同步)
+        cur = parse_current(line)
+        if cur:
+            self.last_current = cur
+            msg = {"type": "current", "data": cur, "ts": time.time()}
+            # 不存 recent_raw(电流独立流,避免刷屏)
+        else:
+            tel = parse_telemetry(line)
+            msg = {"type": "raw", "text": line, "ts": time.time()}
+            if tel:
+                tel["ts"] = time.time()
+                self.last_telemetry = tel
+                msg = {"type": "telemetry", "data": tel, "ts": time.time()}
+            # 留最近 50 条原始消息
+            self.recent_raw.append(line)
+            if len(self.recent_raw) > 50:
+                self.recent_raw.pop(0)
         # 广播到所有 WebSocket 客户端(跨线程,用 call_soon)
         if self.loop:
             asyncio.run_coroutine_threadsafe(self._broadcast(msg), self.loop)
@@ -165,6 +174,18 @@ def parse_telemetry(line: str):
     return None
 
 
+# 电流采样格式:"#CUR,0.123,-0.045"(U 相, W 相,单位 A)
+_CUR_RE = re.compile(r"^#CUR,(-?[\d.]+),(-?[\d.]+)")
+
+
+def parse_current(line: str):
+    """解析 #CUR 行,返回 {"u": float, "w": float} 或 None"""
+    m = _CUR_RE.match(line)
+    if m:
+        return {"u": float(m.group(1)), "w": float(m.group(2))}
+    return None
+
+
 # ============ FastAPI 应用 ============
 app = FastAPI()
 bridge: SerialBridge = None  # 启动时赋值
@@ -205,6 +226,8 @@ async def websocket_endpoint(ws: WebSocket):
         await ws.send_json({"type": "history", "lines": bridge.recent_raw[-20:]})
         if bridge.last_telemetry:
             await ws.send_json({"type": "telemetry", "data": bridge.last_telemetry})
+        if bridge.last_current:
+            await ws.send_json({"type": "current", "data": bridge.last_current})
         # 发命令循环
         while True:
             msg = await ws.receive_text()

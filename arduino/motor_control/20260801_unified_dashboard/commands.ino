@@ -64,6 +64,17 @@ void periodicMonitor() {
     Serial2.print(vel, 3);
     Serial2.print(',');
     Serial2.println(volt, 3);
+    // 每 5 帧额外打一行 INA240 高边电流(U/W 两路)
+    // 用 #CUR 前缀让网页/解析器识别成单独消息(不跟主 PLOTTER 混)
+    static int cur_print_div = 0;
+    if (++cur_print_div >= 5) {
+      cur_print_div = 0;
+      cur_u_amp = readIna240Current(PIN_HS_CURRENT_U, ina240_ref_u);
+      cur_w_amp = readIna240Current(PIN_HS_CURRENT_W, ina240_ref_w);
+      Serial2.print(F("#CUR,"));
+      Serial2.print(cur_u_amp, 3); Serial2.print(',');
+      Serial2.println(cur_w_amp, 3);
+    }
   } else {
     Serial2.print(F(" 速度:"));
     Serial2.print(vel, 3);
